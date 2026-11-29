@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script>
     tailwind.config = {
       theme: {
@@ -54,17 +55,18 @@
   <script>
     /**
      * PANEL DE ADMINISTRACIÓN — MERCADO TRES ARROYOS
-     * Gestión completa de tiendas, suscripciones/pagos, ofertas del día, reseñas, pedidos,
-     * carga de fotos desde galería (Base64) y sincronización bidireccional con Google Sheets.
+     * Origen: Google Apps Script + Google Sheets -> Migración y persistencia en Supabase
+     * (Sin localStorage).
      */
 
-    const STORAGE_KEY = 'mercado_tres_arroyos_preview_v1';
-    const ADMIN_AUTH_KEY = 'mercado_ta_admin_auth_v1';
     const SUPPORT_WHATSAPP = '5492983000000';
     const SHEET_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbyFNP9iDnWEdjJ-oUlhl7VpE63_ZO9aJ2Y9vHDF79JYFRSIXGzdNCzfQkdwaB2frk4hPw/exec';
     const DEMO_TEMPLATE_ID = 'tienda-plantilla-demo';
 
-    // Credenciales por defecto del administrador (modificables desde Ajustes en el panel)
+    const SUPABASE_URL = 'https://faroordoitkxsqwscgrw.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_0sSqcAUu4_zwv22APvAF6g_bdb3oMfT';
+    const sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
     const DEFAULT_ADMIN_CREDS = {
       user: 'admin',
       pass: 'tresarroyos2026',
@@ -252,82 +254,209 @@
       });
     }
 
-    // ==================== ESTADO Y PERSISTENCIA ====================
-    function loadAdminCreds() {
-      try {
-        const raw = localStorage.getItem(ADMIN_AUTH_KEY);
-        if (!raw) return { ...DEFAULT_ADMIN_CREDS };
-        const parsed = JSON.parse(raw);
-        return {
-          user: parsed.user || DEFAULT_ADMIN_CREDS.user,
-          pass: parsed.pass || DEFAULT_ADMIN_CREDS.pass,
-          monthlyFee: Number(parsed.monthlyFee) || DEFAULT_ADMIN_CREDS.monthlyFee
-        };
-      } catch (_) {
-        return { ...DEFAULT_ADMIN_CREDS };
-      }
-    }
+    // ==================== ESTADO EN MEMORIA + SUPABASE ====================
+    let adminCreds = { ...DEFAULT_ADMIN_CREDS };
 
-    function saveAdminCreds(creds) {
-      try {
-        localStorage.setItem(ADMIN_AUTH_KEY, JSON.stringify(creds));
-      } catch (_) {}
-    }
-
-    function loadState() {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && Array.isArray(parsed.tiendas)) {
-            return {
-              tiendas: parsed.tiendas,
-              productos: Array.isArray(parsed.productos) ? parsed.productos : [],
-              ofertas: Array.isArray(parsed.ofertas) ? parsed.ofertas : [],
-              resenas: Array.isArray(parsed.resenas) ? parsed.resenas : [],
-              pedidos: Array.isArray(parsed.pedidos) ? parsed.pedidos : [],
-              carrito: Array.isArray(parsed.carrito) ? parsed.carrito : [],
-              favoritos: Array.isArray(parsed.favoritos) ? parsed.favoritos : [],
-              misPedidosCliente: Array.isArray(parsed.misPedidosCliente) ? parsed.misPedidosCliente : []
-            };
-          }
-        }
-      } catch (_) {}
-
-      return {
-        tiendas: [],
-        productos: [],
-        ofertas: [],
-        resenas: [],
-        pedidos: [],
-        carrito: [],
-        favoritos: [],
-        misPedidosCliente: []
-      };
-    }
-
-    function saveState(stateObj) {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(stateObj));
-      } catch (err) {
-        console.warn('Error guardando estado:', err);
-      }
-    }
-
-    let adminCreds = loadAdminCreds();
-    let db = loadState();
+    let db = {
+      tiendas: [],
+      productos: [],
+      ofertas: [],
+      resenas: [],
+      pedidos: []
+    };
 
     const adminUi = {
-      authenticated: sessionStorage.getItem('admin_ta_logged_in') === '1',
-      tab: 'RESUMEN', // RESUMEN | TIENDAS | OFERTAS | RESENAS | PEDIDOS | AJUSTES
+      authenticated: false,
+      tab: 'RESUMEN',
       storeSearch: '',
-      storePlanFilter: 'TODOS', // TODOS | ACTIVA | PRUEBA | VENCIDA | PAUSADA
+      storePlanFilter: 'TODOS',
       offerStoreFilter: 'TODAS',
       orderStatusFilter: 'Todos',
       editingStoreId: null,
       storeFormDraft: null,
-      offerFormDraft: null
+      offerFormDraft: null,
+      migrating: false,
+      migrationStatus: 'Listo para migrar desde Google Sheets a Supabase.'
     };
+
+    function setMigrationStatus(text) {
+      adminUi.migrationStatus = text;
+      const el = document.getElementById('migration-status-text');
+      if (el) el.textContent = text;
+    }
+
+    async function loadAdminSettingsFromSupabase() {
+      try {
+        const { data, error } = await sbClient
+          .from('admin_settings')
+          .select('*')
+          .eq('id', 'default')
+          .maybeSingle();
+
+        if (!error && data) {
+          adminCreds = {
+            user: data.admin_user || DEFAULT_ADMIN_CREDS.user,
+            pass: data.admin_pass || DEFAULT_ADMIN_CREDS.pass,
+            monthlyFee: Number(data.monthly_fee) || DEFAULT_ADMIN_CREDS.monthlyFee
+          };
+        }
+      } catch (err) {
+        console.warn('No se pudo leer admin_settings desde Supabase:', err);
+      }
+    }
+
+    async function saveAdminSettingsToSupabase(creds) {
+      const { error } = await sbClient
+        .from('admin_settings')
+        .upsert({
+          id: 'default',
+          admin_user: creds.user,
+          admin_pass: creds.pass,
+          monthly_fee: Number(creds.monthlyFee) || 5000,
+          updated_at: new Date().toISOString()
+        }, { onConflict: 'id' });
+
+      if (error) {
+        throw new Error(`Error guardando ajustes en Supabase: ${error.message}`);
+      }
+    }
+
+    async function loadDataFromSupabase() {
+      try {
+        const [storesRes, prodsRes, offersRes, reviewsRes, ordersRes] = await Promise.all([
+          sbClient.from('stores').select('*'),
+          sbClient.from('products').select('*'),
+          sbClient.from('offers').select('*'),
+          sbClient.from('reviews').select('*'),
+          sbClient.from('orders').select('*')
+        ]);
+
+        const hasAnyData =
+          (storesRes.data && storesRes.data.length > 0) ||
+          (prodsRes.data && prodsRes.data.length > 0) ||
+          (offersRes.data && offersRes.data.length > 0) ||
+          (reviewsRes.data && reviewsRes.data.length > 0) ||
+          (ordersRes.data && ordersRes.data.length > 0);
+
+        if (!hasAnyData) return false;
+
+        if (storesRes.data) {
+          db.tiendas = storesRes.data.map(row => ({
+            ...(row.data || {}),
+            id: row.id,
+            nombre: (row.data && row.data.nombre) || row.name || row.id,
+            slug: (row.data && row.data.slug) || row.slug || slugify(row.name || row.id),
+            rubro: (row.data && row.data.rubro) || row.rubro || 'Otros',
+            barrio: (row.data && row.data.barrio) || row.barrio || 'Centro',
+            estadoSuscripcion: (row.data && row.data.estadoSuscripcion) || row.estado_suscripcion || 'ACTIVA',
+            verificado: row.verificado ?? (row.data && row.data.verificado) ?? false
+          }));
+        }
+
+        if (prodsRes.data) {
+          db.productos = prodsRes.data.map(row => ({
+            ...(row.data || {}),
+            id: row.id,
+            tiendaId: (row.data && row.data.tiendaId) || row.store_id || '',
+            nombre: (row.data && row.data.nombre) || row.name || 'Producto',
+            precio: Number((row.data && row.data.precio) ?? row.price) || 0,
+            precioOferta: (row.data && row.data.precioOferta) ?? row.offer_price ?? null
+          }));
+        }
+
+        if (offersRes.data) {
+          db.ofertas = offersRes.data.map(row => ({
+            ...(row.data || {}),
+            id: row.id,
+            productoId: (row.data && row.data.productoId) || row.product_id || '',
+            tiendaId: (row.data && row.data.tiendaId) || row.store_id || '',
+            precioOferta: Number((row.data && row.data.precioOferta) ?? row.offer_price) || 0
+          }));
+        }
+
+        if (reviewsRes.data) {
+          db.resenas = reviewsRes.data.map(row => ({
+            ...(row.data || {}),
+            id: row.id,
+            tiendaId: (row.data && row.data.tiendaId) || row.store_id || '',
+            estrellas: Number((row.data && row.data.estrellas) ?? row.rating) || 5
+          }));
+        }
+
+        if (ordersRes.data) {
+          db.pedidos = ordersRes.data.map(row => ({
+            ...(row.data || {}),
+            id: row.id,
+            tiendaId: (row.data && row.data.tiendaId) || row.store_id || '',
+            estado: (row.data && row.data.estado) || row.status || 'Nuevo',
+            total: Number((row.data && row.data.total) ?? row.total) || 0
+          }));
+        }
+
+        return true;
+      } catch (err) {
+        console.warn('Error cargando desde Supabase:', err);
+        return false;
+      }
+    }
+
+    async function upsertStoreToSupabase(storeObj) {
+      const payload = {
+        id: storeObj.id,
+        name: storeObj.nombre,
+        slug: storeObj.slug,
+        rubro: storeObj.rubro,
+        barrio: storeObj.barrio,
+        estado_suscripcion: storeObj.estadoSuscripcion || 'ACTIVA',
+        verificado: Boolean(storeObj.verificado),
+        data: storeObj,
+        updated_at: new Date().toISOString()
+      };
+      const { error } = await sbClient.from('stores').upsert(payload, { onConflict: 'id' });
+      if (error) console.warn('Error upsert store Supabase:', error.message);
+    }
+
+    async function deleteStoreFromSupabase(storeId) {
+      await sbClient.from('products').delete().eq('store_id', storeId);
+      const { error } = await sbClient.from('stores').delete().eq('id', storeId);
+      if (error) console.warn('Error delete store Supabase:', error.message);
+    }
+
+    async function upsertOfferToSupabase(offerObj) {
+      const payload = {
+        id: offerObj.id,
+        product_id: offerObj.productoId,
+        store_id: offerObj.tiendaId || '',
+        offer_price: Number(offerObj.precioOferta) || 0,
+        data: offerObj,
+        updated_at: new Date().toISOString()
+      };
+      const { error } = await sbClient.from('offers').upsert(payload, { onConflict: 'id' });
+      if (error) console.warn('Error upsert offer Supabase:', error.message);
+    }
+
+    async function deleteOfferFromSupabase(offerId) {
+      const { error } = await sbClient.from('offers').delete().eq('id', offerId);
+      if (error) console.warn('Error delete offer Supabase:', error.message);
+    }
+
+    async function deleteReviewFromSupabase(revId) {
+      const { error } = await sbClient.from('reviews').delete().eq('id', revId);
+      if (error) console.warn('Error delete review Supabase:', error.message);
+    }
+
+    async function upsertOrderToSupabase(orderObj) {
+      const payload = {
+        id: orderObj.id,
+        store_id: orderObj.tiendaId || '',
+        status: orderObj.estado || 'Nuevo',
+        total: Number(orderObj.total) || 0,
+        data: orderObj,
+        updated_at: new Date().toISOString()
+      };
+      const { error } = await sbClient.from('orders').upsert(payload, { onConflict: 'id' });
+      if (error) console.warn('Error upsert order Supabase:', error.message);
+    }
 
     // ==================== GOOGLE SHEETS SYNC ====================
     function parseBool(val, fallback = false) {
@@ -522,7 +651,6 @@
         changed = true;
       }
 
-      if (changed) saveState(db);
       return changed;
     }
 
@@ -542,13 +670,13 @@
         const updated = mergeSheetDataIntoState(json);
         if (updated) {
           render();
-          if (notifyUser) showToast('Datos sincronizados con Google Sheets.', 'success');
+          if (notifyUser) showToast('Datos cargados desde Google Sheets.', 'success');
         } else if (notifyUser) {
           showToast('Conectado con Google Sheets.', 'info');
         }
         return updated;
       } catch (_) {
-        if (notifyUser) showToast('Error al sincronizar con Google Sheets.', 'error');
+        if (notifyUser) showToast('Error al leer Google Sheets.', 'error');
         return false;
       }
     }
@@ -633,6 +761,133 @@
       return pushToSheet('Reseñas', { ID: revObj.id || revObj }, action);
     }
 
+    // ==================== MIGRACIÓN MASIVA A SUPABASE ====================
+    function chunkArray(arr, size = 100) {
+      const out = [];
+      for (let i = 0; i < arr.length; i += size) {
+        out.push(arr.slice(i, i + size));
+      }
+      return out;
+    }
+
+    async function migrateTableInChunks(tableName, rows, onProgress) {
+      const chunks = chunkArray(rows, 100);
+      let done = 0;
+      for (const batch of chunks) {
+        const { error } = await sbClient
+          .from(tableName)
+          .upsert(batch, { onConflict: 'id' });
+        if (error) {
+          throw new Error(`Error en "${tableName}": ${error.message}`);
+        }
+        done += batch.length;
+        if (onProgress) onProgress(done, rows.length);
+      }
+    }
+
+    async function migrateAllToSupabase() {
+      if (adminUi.migrating) return;
+
+      adminUi.migrating = true;
+      render();
+      setMigrationStatus('Leyendo datos frescos desde Google Apps Script / Sheets...');
+
+      try {
+        await fetchSheetData(false);
+
+        const nowIso = new Date().toISOString();
+
+        const storeRows = (db.tiendas || [])
+          .filter(s => s && s.id)
+          .map(s => ({
+            id: String(s.id),
+            name: String(s.nombre || s.id),
+            slug: String(s.slug || slugify(s.nombre || s.id)),
+            rubro: String(s.rubro || 'Otros'),
+            barrio: String(s.barrio || 'Centro'),
+            estado_suscripcion: String(s.estadoSuscripcion || 'ACTIVA'),
+            verificado: Boolean(s.verificado),
+            data: s,
+            updated_at: nowIso
+          }));
+
+        const productRows = (db.productos || [])
+          .filter(p => p && p.id)
+          .map(p => ({
+            id: String(p.id),
+            store_id: String(p.tiendaId || ''),
+            name: String(p.nombre || 'Producto'),
+            price: Number(p.precio) || 0,
+            offer_price: p.precioOferta ? Number(p.precioOferta) : null,
+            data: p,
+            updated_at: nowIso
+          }));
+
+        const offerRows = (db.ofertas || [])
+          .filter(o => o && o.id)
+          .map(o => ({
+            id: String(o.id),
+            product_id: String(o.productoId || ''),
+            store_id: String(o.tiendaId || ''),
+            offer_price: Number(o.precioOferta) || 0,
+            data: o,
+            updated_at: nowIso
+          }));
+
+        const reviewRows = (db.resenas || [])
+          .filter(r => r && r.id)
+          .map(r => ({
+            id: String(r.id),
+            store_id: String(r.tiendaId || ''),
+            rating: Number(r.estrellas) || 5,
+            data: r,
+            updated_at: nowIso
+          }));
+
+        const orderRows = (db.pedidos || [])
+          .filter(ord => ord && ord.id)
+          .map(ord => ({
+            id: String(ord.id),
+            store_id: String(ord.tiendaId || ''),
+            status: String(ord.estado || 'Nuevo'),
+            total: Number(ord.total) || 0,
+            data: ord,
+            updated_at: nowIso
+          }));
+
+        const tasks = [
+          { table: 'stores', rows: storeRows },
+          { table: 'products', rows: productRows },
+          { table: 'offers', rows: offerRows },
+          { table: 'reviews', rows: reviewRows },
+          { table: 'orders', rows: orderRows }
+        ];
+
+        for (const t of tasks) {
+          if (!t.rows.length) {
+            setMigrationStatus(`Sin registros en ${t.table}, saltando...`);
+            continue;
+          }
+          await migrateTableInChunks(t.table, t.rows, (done, total) => {
+            setMigrationStatus(`Migrando ${t.table}: ${done}/${total}...`);
+          });
+        }
+
+        await saveAdminSettingsToSupabase(adminCreds);
+
+        const okMsg = `Migración completa (${storeRows.length} tiendas, ${productRows.length} productos, ${offerRows.length} ofertas, ${reviewRows.length} reseñas, ${orderRows.length} pedidos).`;
+        setMigrationStatus(okMsg);
+        showToast('¡Todo migrado a Supabase!', 'success');
+      } catch (err) {
+        console.error(err);
+        setMigrationStatus(`Error en migración: ${err.message}`);
+        showToast(err.message || 'Falló la migración a Supabase.', 'error');
+      } finally {
+        adminUi.migrating = false;
+        render();
+      }
+    }
+
     // ==================== PANTALLA DE ACCESO ADMIN ====================
     function renderAdminLogin() {
       return `
@@ -649,7 +904,7 @@
 
             <h1 class="font-extrabold text-2xl text-[#1A2A44]">Mercado Tres Arroyos</h1>
             <p class="text-sm text-[#666666] mt-1">
-              Ingresá tus credenciales para administrar tiendas, planes, ofertas, reseñas y pedidos.
+              Ingresá tus credenciales para administrar tiendas, planes, ofertas, reseñas, pedidos y migrar a Supabase.
             </p>
 
             <form id="admin-login-form" class="mt-6 space-y-4">
@@ -690,18 +945,19 @@
               </div>
               <div class="min-w-0">
                 <div class="font-extrabold text-sm sm:text-base tracking-tight truncate">PANEL ADMIN · MERCADO TA</div>
-                <div class="text-[11px] text-white/70 hidden sm:block truncate">Gestión local + Google Sheets</div>
+                <div class="text-[11px] text-white/70 hidden sm:block truncate">Google Sheets -> Supabase</div>
               </div>
             </div>
 
             <div class="flex items-center gap-2 shrink-0">
+              <button type="button" onclick="migrateAllToSupabase()" ${adminUi.migrating ? 'disabled' : ''} class="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#1EB956] disabled:opacity-60 text-white text-xs font-extrabold flex items-center gap-1.5">
+                <span>🚀</span>
+                <span>${adminUi.migrating ? 'Migrando...' : 'Migrar a Supabase'}</span>
+              </button>
               <button type="button" onclick="fetchSheetData(true)" class="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold flex items-center gap-1.5">
                 <span>🔄</span>
-                <span class="hidden sm:inline">Sincronizar</span>
+                <span class="hidden sm:inline">Leer Sheet</span>
               </button>
-              <a href="index.html" class="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#1EB956] text-white text-xs font-extrabold flex items-center gap-1">
-                <span>Ver tienda</span>
-              </a>
               <button type="button" onclick="adminLogout()" class="min-h-[38px] px-3 py-1.5 rounded-xl border border-white/25 hover:bg-white/10 text-xs font-bold">
                 Salir
               </button>
@@ -745,6 +1001,26 @@
 
       return `
         <div class="space-y-6">
+          <div class="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="px-2.5 py-0.5 rounded-full bg-emerald-50 text-[#2E7D32] text-[11px] font-extrabold">MIGRACIÓN SUPABASE</span>
+                <span class="text-xs font-bold text-[#666666]">Origen: Google Apps Script & Google Sheets</span>
+              </div>
+              <p id="migration-status-text" class="text-sm font-bold text-[#1A2A44] mt-1.5">
+                ${escapeHtml(adminUi.migrationStatus)}
+              </p>
+            </div>
+            <button
+              type="button"
+              onclick="migrateAllToSupabase()"
+              ${adminUi.migrating ? 'disabled' : ''}
+              class="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1EB956] disabled:opacity-60 text-white text-xs font-extrabold shrink-0"
+            >
+              ${adminUi.migrating ? 'Migrando a Supabase...' : '🚀 Migrar todo a Supabase'}
+            </button>
+          </div>
+
           <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div class="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5">
               <div class="text-xs font-bold text-[#666666]">Tiendas registradas</div>
@@ -1102,7 +1378,7 @@
         <div class="max-w-2xl bg-white border border-slate-200 rounded-3xl p-6 space-y-5">
           <div>
             <h2 class="font-extrabold text-lg text-[#1A2A44]">Ajustes del Administrador</h2>
-            <p class="text-xs text-[#666666] mt-0.5">Actualizá tus credenciales de acceso y el valor mensual de referencia de las tiendas.</p>
+            <p class="text-xs text-[#666666] mt-0.5">Guardados en Supabase (sin localStorage).</p>
           </div>
 
           <form id="admin-settings-form" class="space-y-4">
@@ -1119,7 +1395,7 @@
               <input id="set-adm-fee" type="number" min="0" required value="${Number(adminCreds.monthlyFee) || 5000}" class="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-300 text-sm font-extrabold" />
             </div>
             <button type="submit" class="min-h-[48px] px-6 py-2.5 rounded-xl bg-[#1A2A44] hover:bg-[#111111] text-white text-sm font-extrabold">
-              Guardar ajustes
+              Guardar ajustes en Supabase
             </button>
           </form>
         </div>
@@ -1283,7 +1559,7 @@
 
       const form = document.getElementById('admin-store-form');
       if (form) {
-        form.addEventListener('submit', (e) => {
+        form.addEventListener('submit', async (e) => {
           e.preventDefault();
           const draft = adminUi.storeFormDraft;
           const nombre = String(document.getElementById('af-nombre').value || '').trim();
@@ -1309,10 +1585,10 @@
               if (draft.logo) existing.logo = draft.logo;
               if (draft.portada) existing.portada = draft.portada;
 
-              saveState(db);
+              await upsertStoreToSupabase(existing);
               syncStoreToSheet(existing);
               closeModal();
-              showToast('Tienda actualizada y sincronizada.', 'success');
+              showToast('Tienda actualizada en Supabase y Sheets.', 'success');
               render();
               return;
             }
@@ -1356,10 +1632,10 @@
           };
 
           db.tiendas.unshift(newStore);
-          saveState(db);
+          await upsertStoreToSupabase(newStore);
           syncStoreToSheet(newStore);
           closeModal();
-          showToast('¡Nueva tienda creada y sincronizada!', 'success');
+          showToast('¡Nueva tienda guardada en Supabase!', 'success');
           render();
         });
       }
@@ -1378,21 +1654,21 @@
       }
     }
 
-    function changeStoreSubscriptionPlan(storeId, newPlan) {
+    async function changeStoreSubscriptionPlan(storeId, newPlan) {
       const st = db.tiendas.find(t => t.id === storeId);
       if (!st) return;
       st.estadoSuscripcion = newPlan;
-      saveState(db);
+      await upsertStoreToSupabase(st);
       syncStoreToSheet(st);
       showToast(`Plan de ${st.nombre}: ${newPlan}`, 'success');
       render();
     }
 
-    function toggleStoreVerified(storeId) {
+    async function toggleStoreVerified(storeId) {
       const st = db.tiendas.find(t => t.id === storeId);
       if (!st) return;
       st.verificado = !st.verificado;
-      saveState(db);
+      await upsertStoreToSupabase(st);
       syncStoreToSheet(st);
       showToast(st.verificado ? `${st.nombre} verificada ✓` : `Verificación quitada a ${st.nombre}`, 'info');
       render();
@@ -1411,10 +1687,10 @@
           </div>
         </div>
       `);
-      document.getElementById('confirm-del-store')?.addEventListener('click', () => {
+      document.getElementById('confirm-del-store')?.addEventListener('click', async () => {
         db.tiendas = db.tiendas.filter(t => t.id !== storeId);
         db.productos = db.productos.filter(p => p.tiendaId !== storeId);
-        saveState(db);
+        await deleteStoreFromSupabase(storeId);
         syncStoreToSheet(st, 'delete');
         closeModal();
         showToast('Tienda eliminada.', 'info');
@@ -1456,7 +1732,7 @@
         </div>
       `);
 
-      document.getElementById('admin-offer-form')?.addEventListener('submit', (e) => {
+      document.getElementById('admin-offer-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const prodId = document.getElementById('of-prod-select').value;
         const offerPrice = Number(document.getElementById('of-price-input').value) || 0;
@@ -1474,7 +1750,7 @@
           destacada: true
         };
         db.ofertas.unshift(newOffer);
-        saveState(db);
+        await upsertOfferToSupabase(newOffer);
         syncOfferToSheet(newOffer);
         closeModal();
         showToast('¡Oferta publicada!', 'success');
@@ -1504,7 +1780,7 @@
         </div>
       `);
 
-      document.getElementById('admin-edit-offer-form')?.addEventListener('submit', (e) => {
+      document.getElementById('admin-edit-offer-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const val = Number(document.getElementById('edit-of-price').value) || 0;
         if (!(val > 0)) return;
@@ -1512,6 +1788,7 @@
         const existing = db.ofertas.find(o => o.productoId === prodId);
         if (existing) {
           existing.precioOferta = val;
+          await upsertOfferToSupabase(existing);
           syncOfferToSheet(existing);
         } else {
           const created = {
@@ -1523,47 +1800,48 @@
             destacada: true
           };
           db.ofertas.unshift(created);
+          await upsertOfferToSupabase(created);
           syncOfferToSheet(created);
         }
-        saveState(db);
         closeModal();
         showToast('Oferta actualizada.', 'success');
         render();
       });
     }
 
-    function removeProductOffer(prodId) {
+    async function removeProductOffer(prodId) {
       const prod = db.productos.find(p => p.id === prodId);
       if (prod) prod.precioOferta = null;
       const removed = db.ofertas.find(o => o.productoId === prodId);
       db.ofertas = db.ofertas.filter(o => o.productoId !== prodId);
-      saveState(db);
-      if (removed) syncOfferToSheet(removed, 'delete');
+      if (removed) {
+        await deleteOfferFromSupabase(removed.id);
+        syncOfferToSheet(removed, 'delete');
+      }
       showToast('Oferta quitada.', 'info');
       render();
     }
 
-    function deleteReviewById(revId) {
+    async function deleteReviewById(revId) {
       const rev = db.resenas.find(r => r.id === revId);
       db.resenas = db.resenas.filter(r => r.id !== revId);
-      saveState(db);
+      await deleteReviewFromSupabase(revId);
       if (rev) syncReviewToSheet(rev, 'delete');
       showToast('Reseña eliminada.', 'info');
       render();
     }
 
-    function updateAdminOrderStatus(orderId, newStatus) {
+    async function updateAdminOrderStatus(orderId, newStatus) {
       const ord = db.pedidos.find(o => o.id === orderId);
       if (!ord) return;
       ord.estado = newStatus;
-      saveState(db);
+      await upsertOrderToSupabase(ord);
       syncOrderToSheet(ord);
       showToast(`Pedido #${orderId} → ${newStatus}`, 'success');
       render();
     }
 
     function adminLogout() {
-      sessionStorage.removeItem('admin_ta_logged_in');
       adminUi.authenticated = false;
       render();
     }
@@ -1582,10 +1860,13 @@
             const u = String(document.getElementById('adm-user-input').value || '').trim();
             const p = String(document.getElementById('adm-pass-input').value || '').trim();
             if (u === adminCreds.user && p === adminCreds.pass) {
-              sessionStorage.setItem('admin_ta_logged_in', '1');
               adminUi.authenticated = true;
               showToast('¡Bienvenido al panel de administración!', 'success');
               render();
+              loadDataFromSupabase().then(loaded => {
+                if (!loaded) fetchSheetData(false);
+                else render();
+              });
             } else {
               showToast('Usuario o contraseña incorrectos.', 'error');
             }
@@ -1611,25 +1892,27 @@
 
       const settingsForm = document.getElementById('admin-settings-form');
       if (settingsForm) {
-        settingsForm.addEventListener('submit', (e) => {
+        settingsForm.addEventListener('submit', async (e) => {
           e.preventDefault();
           adminCreds = {
             user: String(document.getElementById('set-adm-user').value || '').trim() || DEFAULT_ADMIN_CREDS.user,
             pass: String(document.getElementById('set-adm-pass').value || '').trim() || DEFAULT_ADMIN_CREDS.pass,
             monthlyFee: Number(document.getElementById('set-adm-fee').value) || DEFAULT_ADMIN_CREDS.monthlyFee
           };
-          saveAdminCreds(adminCreds);
-          showToast('Ajustes guardados.', 'success');
-          render();
+          try {
+            await saveAdminSettingsToSupabase(adminCreds);
+            showToast('Ajustes guardados en Supabase.', 'success');
+            render();
+          } catch (err) {
+            showToast(err.message || 'Error guardando ajustes.', 'error');
+          }
         });
       }
     }
 
-    document.addEventListener('DOMContentLoaded', () => {
+    document.addEventListener('DOMContentLoaded', async () => {
       render();
-      if (adminUi.authenticated) {
-        fetchSheetData(false);
-      }
+      await loadAdminSettingsFromSupabase();
     });
   </script>
 </body>
