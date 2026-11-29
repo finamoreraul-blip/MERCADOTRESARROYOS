@@ -931,6 +931,31 @@
       productFormDraft: null
     };
 
+    function getShareableStoreUrl(slug) {
+      try {
+        const base = window.location.origin + window.location.pathname;
+        return `${base}#tienda/${encodeURIComponent(slug)}`;
+      } catch (_) {
+        return `https://mercadotresarroyos.com/#tienda/${encodeURIComponent(slug)}`;
+      }
+    }
+
+    function applyStoreRouteFromUrl() {
+      try {
+        const url = new URL(window.location.href);
+        const paramSlug = url.searchParams.get('tienda') || url.searchParams.get('store');
+        const hash = (window.location.hash || '').replace(/^#/, '');
+        const matchHash = hash.match(/^(?:tienda|store)\/([a-z0-9-]+)$/i);
+        const matchPath = url.pathname.match(/\/tienda\/([a-z0-9-]+)\/?$/i);
+        const slug = (paramSlug || (matchHash && matchHash[1]) || (matchPath && matchPath[1]) || '').trim().toLowerCase();
+
+        if (slug) {
+          ui.storeSlug = slug;
+          ui.route = 'TIENDA_PERFIL';
+        }
+      } catch (_) {}
+    }
+
     function formatARS(num) {
       const n = Number(num) || 0;
       return '$' + Math.round(n).toLocaleString('es-AR');
@@ -1141,6 +1166,13 @@
       if (typeof params.paraHoy === 'boolean') ui.paraHoy = params.paraHoy;
       if (params.vendorTab) ui.vendorTab = params.vendorTab;
       ui.cartOpen = false;
+      try {
+        if (route === 'TIENDA_PERFIL' && ui.storeSlug) {
+          window.history.replaceState(null, '', `#tienda/${encodeURIComponent(ui.storeSlug)}`);
+        } else if (window.location.hash) {
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+      } catch (_) {}
       window.scrollTo({ top: 0, behavior: 'smooth' });
       render();
     }
@@ -1935,7 +1967,7 @@
         <main class="flex-1 pb-32 md:pb-16">
           <div class="bg-slate-50 border-b border-slate-200 py-2 px-4 sm:px-6 text-xs text-[#666666]">
             <div class="max-w-6xl mx-auto flex items-center justify-between gap-3">
-              <span class="font-mono truncate">mercadotresarroyos.com/tienda/${escapeHtml(store.slug)}</span>
+              <span class="font-mono truncate">${escapeHtml(getShareableStoreUrl(store.slug))}</span>
               <button type="button" onclick="navigate('TIENDAS')" class="nav-item-nowrap font-bold text-[#1A2A44] hover:underline shrink-0">← Volver a tiendas</button>
             </div>
           </div>
@@ -1946,7 +1978,7 @@
               <div class="absolute top-3 right-3 sm:top-4 sm:right-4 flex items-center gap-2 z-10 flex-wrap justify-end">
                 <button
                   type="button"
-                  onclick="copyToClipboard('https://mercadotresarroyos.com/tienda/${store.slug}', '¡Link de la tienda copiado!')"
+                  onclick="copyToClipboard(getShareableStoreUrl('${store.slug}'), '¡Link de la tienda copiado!')"
                   class="nav-item-nowrap min-h-[44px] px-3.5 py-2 rounded-[12px] bg-white/95 hover:bg-white text-[#111111] font-bold text-xs sm:text-sm shadow-sm flex items-center gap-1.5"
                 >
                   <span>🔗 Compartir</span>
@@ -4168,7 +4200,13 @@
       bindPostRenderEvents();
     }
 
+    window.addEventListener('hashchange', () => {
+      applyStoreRouteFromUrl();
+      render();
+    });
+
     document.addEventListener('DOMContentLoaded', () => {
+      applyStoreRouteFromUrl();
       render();
       fetchSheetDataOnLoad(false);
     });
