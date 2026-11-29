@@ -8,6 +8,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <!-- Supabase JS v2 -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -90,15 +92,23 @@
   <script>
     /**
      * MERCADO TRES ARROYOS — Aplicación Web Completa y Autocontenida
-     * Sincronización bidireccional con Google Sheets vía Google Apps Script (sin localStorage).
+     * Base principal en Supabase con respaldo opcional a Google Apps Script.
      */
 
     const SUPPORT_WHATSAPP = '5492983000000';
+    const SUPABASE_URL = 'https://faroordoitkxsqwscgrw.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_0sSqcAUu4_zwv22APvAF6g_bdb3oMfT';
     const SHEET_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbyFNP9iDnWEdjJ-oUlhl7VpE63_ZO9aJ2Y9vHDF79JYFRSIXGzdNCzfQkdwaB2frk4hPw/exec';
+
+    const sbClient = (window.supabase && typeof window.supabase.createClient === 'function')
+      ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+      : null;
 
     const DEMO_TEMPLATE_ID = 'tienda-plantilla-demo';
     const DEMO_TEMPLATE_EMAIL = 'tienda@tresarroyos.com';
     const DEMO_TEMPLATE_PASS = '123456';
+
+    let monthlyFee = 5000;
 
     function normalizeKey(str) {
       return String(str || '')
@@ -304,39 +314,25 @@
 
       const templateStore = createDemoTemplateStore(todayISO);
 
-      const tiendas = [
-        templateStore
-      ];
-
-      const productos = [
-        ...createDemoTemplateProducts()
-      ];
-
-      const ofertas = [
-        { id: 'of-plantilla-1', productoId: 'prod-plantilla-1', precioOferta: 14500, hastaCuando: fourHoursLater, destacada: false }
-      ];
-
-      const resenas = [
-        {
-          id: 'rev-plantilla-1',
-          tiendaId: DEMO_TEMPLATE_ID,
-          cliente: 'Vecino Guía',
-          avatar: makeSvgFallbackDataUri('Guía', '#1A2A44'),
-          fecha: 'Ejemplo',
-          estrellas: 5,
-          comentario: 'Reseña de ejemplo para mostrar cómo se ven las opiniones de clientes en tu tienda.',
-          fotoProducto: ''
-        }
-      ];
-
-      const pedidos = [];
-
       return {
-        tiendas,
-        productos,
-        ofertas,
-        resenas,
-        pedidos,
+        tiendas: [templateStore],
+        productos: [...createDemoTemplateProducts()],
+        ofertas: [
+          { id: 'of-plantilla-1', productoId: 'prod-plantilla-1', precioOferta: 14500, hastaCuando: fourHoursLater, destacada: false }
+        ],
+        resenas: [
+          {
+            id: 'rev-plantilla-1',
+            tiendaId: DEMO_TEMPLATE_ID,
+            cliente: 'Vecino Guía',
+            avatar: makeSvgFallbackDataUri('Guía', '#1A2A44'),
+            fecha: 'Ejemplo',
+            estrellas: 5,
+            comentario: 'Reseña de ejemplo para mostrar cómo se ven las opiniones de clientes en tu tienda.',
+            fotoProducto: ''
+          }
+        ],
+        pedidos: [],
         carrito: [],
         favoritos: [],
         misPedidosCliente: []
@@ -521,13 +517,13 @@
 
       ui.session = { role: 'VENDOR', storeId: ownId };
       saveState(db);
-      syncStoreToSheet(ownStore);
-      if (clonedProds[0]) syncProductToSheet(clonedProds[0]);
+      syncStoreToBackend(ownStore);
+      if (clonedProds[0]) syncProductToBackend(clonedProds[0]);
 
       return { cloned: true, store: ownStore };
     }
 
-    // ==================== INTEGRACIÓN GOOGLE SHEETS (APPS SCRIPT) ====================
+    // ==================== SUPABASE + RESPALDO GOOGLE SHEETS ====================
     function parseBool(val, fallback = false) {
       if (typeof val === 'boolean') return val;
       if (typeof val === 'number') return val !== 0;
@@ -549,6 +545,237 @@
         return val.split(',').map(s => s.trim()).filter(Boolean);
       }
       return fallback;
+    }
+
+    function normalizeSupabaseStore(row) {
+      if (!row || typeof row !== 'object') return null;
+      const d = (row.data && typeof row.data === 'object') ? row.data : {};
+      const nombre = String(d.nombre || row.name || row.nombre || row.id || 'Tienda local').trim();
+      const id = String(row.id || d.id || ('tienda-' + slugify(nombre))).trim();
+      const estadoRaw = String(d.estadoSuscripcion || row.estado_suscripcion || d.estado || 'ACTIVA').trim().toUpperCase();
+      const envioRaw = d.haceEnvios ?? row.hace_envios ?? d.envio ?? true;
+      const verifRaw = row.verificado ?? d.verificado ?? false;
+      const abiertoRaw = d.abiertoAhora ?? row.abierto_ahora ?? true;
+
+      return {
+        ...d,
+        id,
+        slug: String(d.slug || row.slug || slugify(nombre)),
+        nombre,
+        dueno: String(d.dueno || row.owner_name || nombre).trim(),
+        email: String(d.email || row.email || '').trim().toLowerCase(),
+        password: String(d.password || row.password || '').trim(),
+        esPlantillaDemo: id === DEMO_TEMPLATE_ID || Boolean(d.esPlantillaDemo),
+        rubro: String(d.rubro || row.rubro || 'Otros').trim(),
+        barrio: String(d.barrio || row.barrio || 'Centro').trim(),
+        direccion: String(d.direccion || row.direccion || '').trim(),
+        whatsapp: String(d.whatsapp || row.whatsapp || '').trim(),
+        instagram: String(d.instagram || row.instagram || '').trim(),
+        logo: fixDriveImageUrl(String(d.logo || row.logo || '').trim()) || makeSvgFallbackDataUri(nombre, '#1A2A44'),
+        portada: fixDriveImageUrl(String(d.portada || row.portada || '').trim()) || makeSvgFallbackDataUri(nombre, '#2E7D32'),
+        descripcion: String(d.descripcion || row.descripcion || '').trim(),
+        antiguedadTexto: String(d.antiguedadTexto || 'En Tres Arroyos').trim(),
+        rating: Number(d.rating ?? row.rating) || 4.9,
+        reviewCount: Number(d.reviewCount ?? row.review_count) || 0,
+        fiveStarCount: Number(d.fiveStarCount ?? row.five_star_count) || 0,
+        salesCount: Number(d.salesCount ?? row.sales_count) || 1,
+        verificado: parseBool(verifRaw, false),
+        abiertoAhora: parseBool(abiertoRaw, true),
+        horarioTexto: String(d.horarioTexto || row.horario_texto || 'Lun a Sáb 9 a 20').trim(),
+        haceEnvios: parseBool(envioRaw, true),
+        envioHoy: parseBool(d.envioHoy ?? envioRaw, true),
+        precioEnvio: Number(d.precioEnvio ?? row.precio_envio) || 1500,
+        envioGratisDesde: Number(d.envioGratisDesde ?? row.envio_gratis_desde) || 0,
+        aceptaEncargo: parseBool(d.aceptaEncargo, false),
+        metodosPago: parseListField(d.metodosPago || row.metodos_pago, ['Efectivo', 'Transferencia']),
+        estadoSuscripcion: estadoRaw || 'ACTIVA',
+        fechaRegistro: String(d.fechaRegistro || row.fecha_registro || new Date().toISOString().split('T')[0]),
+        horariosSemana: (d.horariosSemana && typeof d.horariosSemana === 'object')
+          ? d.horariosSemana
+          : makeDefaultHours('09:00', '20:00', false)
+      };
+    }
+
+    function normalizeSupabaseProduct(row) {
+      if (!row || typeof row !== 'object') return null;
+      const d = (row.data && typeof row.data === 'object') ? row.data : {};
+      const nombre = String(d.nombre || row.name || row.nombre || 'Producto').trim();
+      const id = String(row.id || d.id || ('prod-' + slugify(nombre))).trim();
+      const tiendaId = String(d.tiendaId || row.store_id || row.tienda_id || '').trim();
+      const rawFotos = parseListField(d.fotos || row.fotos || row.photos, []).map(fixDriveImageUrl);
+      const fotos = rawFotos.length > 0 ? rawFotos : [makeSvgFallbackDataUri(nombre, '#1A2A44')];
+      const precio = Number(d.precio ?? row.price) || 0;
+      const rawOffer = d.precioOferta ?? row.offer_price ?? row.precio_oferta;
+      const precioOferta = (rawOffer !== '' && rawOffer !== null && rawOffer !== undefined && Number(rawOffer) > 0)
+        ? Number(rawOffer)
+        : null;
+      const stockRaw = d.stockDisponible ?? row.stock_disponible ?? true;
+      const cantRaw = d.cantidadStock ?? row.cantidad_stock ?? null;
+
+      return {
+        ...d,
+        id,
+        tiendaId,
+        nombre,
+        precio,
+        precioOferta,
+        esNuevo: parseBool(d.esNuevo ?? row.es_nuevo, false),
+        stockDisponible: parseBool(stockRaw, true),
+        cantidadStock: (cantRaw !== '' && cantRaw !== null && cantRaw !== undefined) ? Number(cantRaw) : null,
+        categoria: String(d.categoria || row.categoria || 'Otros').trim(),
+        descripcion: String(d.descripcion || row.descripcion || '').trim(),
+        fotos
+      };
+    }
+
+    function normalizeSupabaseOffer(row, idx = 0) {
+      if (!row || typeof row !== 'object') return null;
+      const d = (row.data && typeof row.data === 'object') ? row.data : {};
+      const productoId = String(d.productoId || row.product_id || row.producto_id || '').trim();
+      const precioOferta = Number(d.precioOferta ?? row.offer_price ?? row.precio_oferta) || 0;
+      if (!productoId || precioOferta <= 0) return null;
+      return {
+        ...d,
+        id: String(row.id || d.id || ('of-sb-' + idx)),
+        productoId,
+        tiendaId: String(d.tiendaId || row.store_id || row.tienda_id || '').trim(),
+        precioOferta,
+        hastaCuando: Number(d.hastaCuando ?? row.hasta_cuando) || (Date.now() + 4 * 60 * 60 * 1000),
+        destacada: parseBool(d.destacada ?? row.destacada, false)
+      };
+    }
+
+    function normalizeSupabaseReview(row, idx = 0) {
+      if (!row || typeof row !== 'object') return null;
+      const d = (row.data && typeof row.data === 'object') ? row.data : {};
+      const cliente = String(d.cliente || row.cliente || row.client_name || 'Vecino').trim();
+      return {
+        ...d,
+        id: String(row.id || d.id || ('rev-sb-' + idx)),
+        tiendaId: String(d.tiendaId || row.store_id || row.tienda_id || '').trim(),
+        cliente,
+        avatar: d.avatar || makeSvgFallbackDataUri(cliente, '#1A2A44'),
+        fecha: String(d.fecha || row.fecha || 'Hoy'),
+        estrellas: Number(d.estrellas ?? row.rating) || 5,
+        comentario: String(d.comentario || row.comentario || ''),
+        fotoProducto: fixDriveImageUrl(String(d.fotoProducto || row.foto_producto || ''))
+      };
+    }
+
+    function normalizeSupabaseOrder(row, idx = 0) {
+      if (!row || typeof row !== 'object') return null;
+      const d = (row.data && typeof row.data === 'object') ? row.data : {};
+      return {
+        ...d,
+        id: String(row.id || d.id || ('PED-SB-' + (1000 + idx))),
+        tiendaId: String(d.tiendaId || row.store_id || row.tienda_id || '').trim(),
+        tiendaNombre: String(d.tiendaNombre || row.tienda_nombre || 'Tienda'),
+        cliente: String(d.cliente || row.cliente || 'Cliente'),
+        barrio: String(d.barrio || row.barrio || 'Centro'),
+        direccion: String(d.direccion || row.direccion || ''),
+        nota: String(d.nota || row.nota || ''),
+        fecha: String(d.fecha || row.fecha || 'Hoy'),
+        estado: String(d.estado || row.status || 'Nuevo'),
+        esNuevoNoVisto: parseBool(d.esNuevoNoVisto, false),
+        total: Number(d.total ?? row.total) || 0,
+        items: parseListField(d.items || row.items, [])
+      };
+    }
+
+    async function loadFromSupabase(notifyUser = false) {
+      if (!sbClient) return false;
+      try {
+        const [storesRes, prodsRes, offersRes, reviewsRes, ordersRes, settingsRes] = await Promise.all([
+          sbClient.from('stores').select('*'),
+          sbClient.from('products').select('*'),
+          sbClient.from('offers').select('*'),
+          sbClient.from('reviews').select('*'),
+          sbClient.from('orders').select('*'),
+          sbClient.from('admin_settings').select('*').eq('id', 'default').maybeSingle()
+        ]);
+
+        let changed = false;
+
+        if (!storesRes.error && Array.isArray(storesRes.data) && storesRes.data.length > 0) {
+          const normalizedStores = storesRes.data.map(normalizeSupabaseStore).filter(Boolean);
+          if (normalizedStores.length > 0) {
+            const byId = new Map();
+            db.tiendas.forEach(s => byId.set(s.id, s));
+            normalizedStores.forEach(s => {
+              const prev = byId.get(s.id);
+              byId.set(s.id, {
+                ...(prev || {}),
+                ...s,
+                password: s.password || (prev && prev.password) || '123456'
+              });
+            });
+            db.tiendas = Array.from(byId.values());
+            changed = true;
+          }
+        }
+
+        if (!prodsRes.error && Array.isArray(prodsRes.data) && prodsRes.data.length > 0) {
+          const normalizedProds = prodsRes.data.map(normalizeSupabaseProduct).filter(Boolean);
+          if (normalizedProds.length > 0) {
+            const byProdId = new Map();
+            db.productos.forEach(p => byProdId.set(p.id, p));
+            normalizedProds.forEach(p => byProdId.set(p.id, p));
+            db.productos = Array.from(byProdId.values());
+            changed = true;
+          }
+        }
+
+        if (!offersRes.error && Array.isArray(offersRes.data)) {
+          const normalizedOffers = offersRes.data.map(normalizeSupabaseOffer).filter(Boolean);
+          if (normalizedOffers.length > 0) {
+            const byOfferId = new Map();
+            db.ofertas.forEach(o => byOfferId.set(o.id, o));
+            normalizedOffers.forEach(o => byOfferId.set(o.id, o));
+            db.ofertas = Array.from(byOfferId.values());
+            changed = true;
+          }
+        }
+
+        if (!reviewsRes.error && Array.isArray(reviewsRes.data) && reviewsRes.data.length > 0) {
+          const normalizedReviews = reviewsRes.data.map(normalizeSupabaseReview).filter(Boolean);
+          if (normalizedReviews.length > 0) {
+            const byRevId = new Map();
+            db.resenas.forEach(r => byRevId.set(r.id, r));
+            normalizedReviews.forEach(r => byRevId.set(r.id, r));
+            db.resenas = Array.from(byRevId.values());
+            changed = true;
+          }
+        }
+
+        if (!ordersRes.error && Array.isArray(ordersRes.data) && ordersRes.data.length > 0) {
+          const normalizedOrders = ordersRes.data.map(normalizeSupabaseOrder).filter(Boolean);
+          if (normalizedOrders.length > 0) {
+            const byOrderId = new Map();
+            db.pedidos.forEach(o => byOrderId.set(o.id, o));
+            normalizedOrders.forEach(o => byOrderId.set(o.id, o));
+            db.pedidos = Array.from(byOrderId.values());
+            changed = true;
+          }
+        }
+
+        if (!settingsRes.error && settingsRes.data && Number(settingsRes.data.monthly_fee) > 0) {
+          monthlyFee = Number(settingsRes.data.monthly_fee);
+        }
+
+        if (changed) {
+          ensureDemoTemplateExists();
+          saveState(db);
+          render();
+          if (notifyUser) showToast('Datos cargados desde Supabase.', 'success');
+        } else if (notifyUser) {
+          showToast('Conectado con Supabase.', 'info');
+        }
+        return changed;
+      } catch (err) {
+        console.warn('Error leyendo desde Supabase:', err);
+        if (notifyUser) showToast('No se pudo conectar con Supabase.', 'error');
+        return false;
+      }
     }
 
     function normalizeSheetStore(row) {
@@ -589,7 +816,7 @@
         salesCount: Number(getFieldInsensitive(row, 'Ventas', 'salesCount')) || 1,
         verificado: parseBool(verifRaw, false),
         abiertoAhora: parseBool(abiertoRaw, true),
-        horarioTexto: String(getFieldInsensitive(row, 'Horarios', 'Horarios', 'horarioTexto') || 'Lun a Sáb 9 a 20').trim(),
+        horarioTexto: String(getFieldInsensitive(row, 'Horarios', 'horarioTexto') || 'Lun a Sáb 9 a 20').trim(),
         haceEnvios: parseBool(envioRaw, true),
         envioHoy: parseBool(envioRaw, true),
         precioEnvio: Number(getFieldInsensitive(row, 'PrecioEnvio', 'Precio envío', 'precioEnvio')) || 1500,
@@ -744,6 +971,9 @@
     }
 
     async function fetchSheetDataOnLoad(notifyUser = false) {
+      if (sbClient) {
+        return await loadFromSupabase(notifyUser);
+      }
       if (!SHEET_WEBAPP_URL) return false;
       try {
         const sep = SHEET_WEBAPP_URL.includes('?') ? '&' : '?';
@@ -752,16 +982,16 @@
           cache: 'no-store'
         });
         if (!res.ok) {
-          if (notifyUser) showToast('No se pudo conectar con Google Sheets.', 'error');
+          if (notifyUser) showToast('No se pudo conectar.', 'error');
           return false;
         }
         const json = await res.json();
         const updated = mergeSheetDataIntoState(json);
         if (updated) {
           render();
-          if (notifyUser) showToast('Datos sincronizados desde Google Sheets.', 'success');
+          if (notifyUser) showToast('Datos sincronizados.', 'success');
         } else if (notifyUser) {
-          showToast('Conectado con Google Sheets.', 'info');
+          showToast('Conectado.', 'info');
         }
         return updated;
       } catch (_) {
@@ -770,108 +1000,128 @@
       }
     }
 
-    async function pushToSheet(entity, record, action = 'upsert') {
-      if (!SHEET_WEBAPP_URL) return false;
+    async function syncStoreToBackend(storeObj, action = 'upsert') {
+      if (!sbClient) return false;
       try {
-        await fetch(SHEET_WEBAPP_URL, {
-          method: 'POST',
-          mode: 'no-cors',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action,
-            entity,
-            timestamp: new Date().toISOString(),
-            data: record
-          })
-        });
-        return true;
+        if (action === 'delete') {
+          await sbClient.from('stores').delete().eq('id', storeObj.id || storeObj);
+          return true;
+        }
+        const { error } = await sbClient.from('stores').upsert({
+          id: storeObj.id,
+          name: storeObj.nombre,
+          slug: storeObj.slug,
+          rubro: storeObj.rubro,
+          barrio: storeObj.barrio,
+          whatsapp: storeObj.whatsapp,
+          estado_suscripcion: storeObj.estadoSuscripcion || 'ACTIVA',
+          verificado: Boolean(storeObj.verificado),
+          data: storeObj
+        }, { onConflict: 'id' });
+        if (error) console.warn('Supabase sync store error:', error);
+        return !error;
       } catch (err) {
-        console.warn('No se pudo enviar a Google Sheets:', err);
+        console.warn('Supabase sync store exception:', err);
         return false;
       }
     }
 
-    function syncStoreToSheet(storeObj, action = 'upsert') {
-      return pushToSheet('Tiendas', {
-        ID: storeObj.id,
-        Nombre: storeObj.nombre,
-        Rubro: storeObj.rubro,
-        Barrio: storeObj.barrio,
-        WhatsApp: storeObj.whatsapp,
-        Logo: storeObj.logo,
-        Portada: storeObj.portada,
-        'Descripción': storeObj.descripcion,
-        Horarios: storeObj.horarioTexto,
-        'Envío': storeObj.haceEnvios,
-        Estado: storeObj.estadoSuscripcion || 'ACTIVA',
-        'Fecha registro': storeObj.fechaRegistro || new Date().toISOString().split('T')[0],
-        Verificado: Boolean(storeObj.verificado),
-        Email: storeObj.email || '',
-        'Contraseña': storeObj.password || '123456',
-        Instagram: storeObj.instagram || '',
-        'Dirección': storeObj.direccion || '',
-        'Métodos pago': storeObj.metodosPago || ['Efectivo', 'Transferencia']
-      }, action);
-    }
-
-    function syncOfferToSheet(offerObj, action = 'upsert') {
-      if (action === 'delete') {
-        return pushToSheet('Ofertas', { ID: offerObj.id || offerObj }, 'delete');
+    async function syncProductToBackend(prodObj, action = 'upsert') {
+      if (!sbClient) return false;
+      try {
+        const prodId = prodObj.id || prodObj;
+        if (action === 'delete') {
+          await sbClient.from('products').delete().eq('id', prodId);
+          return true;
+        }
+        const { error } = await sbClient.from('products').upsert({
+          id: prodObj.id,
+          store_id: prodObj.tiendaId,
+          name: prodObj.nombre,
+          price: Number(prodObj.precio) || 0,
+          offer_price: prodObj.precioOferta ? Number(prodObj.precioOferta) : null,
+          stock_disponible: Boolean(prodObj.stockDisponible),
+          data: prodObj
+        }, { onConflict: 'id' });
+        if (error) console.warn('Supabase sync product error:', error);
+        return !error;
+      } catch (err) {
+        console.warn('Supabase sync product exception:', err);
+        return false;
       }
-      return pushToSheet('Ofertas', {
-        ID: offerObj.id,
-        ProductoID: offerObj.productoId,
-        TiendaID: offerObj.tiendaId || '',
-        'Precio oferta': offerObj.precioOferta,
-        'Hasta cuándo': offerObj.hastaCuando || '',
-        Destacada: Boolean(offerObj.destacada)
-      }, 'upsert');
     }
 
-    function syncProductToSheet(prodObj, action = 'upsert') {
-      if (action === 'delete') {
-        return pushToSheet('Productos', { ID: prodObj.id || prodObj }, 'delete');
+    async function syncOfferToBackend(offerObj, action = 'upsert') {
+      if (!sbClient) return false;
+      try {
+        const offerId = offerObj.id || offerObj;
+        if (action === 'delete') {
+          await sbClient.from('offers').delete().eq('id', offerId);
+          return true;
+        }
+        const { error } = await sbClient.from('offers').upsert({
+          id: offerObj.id,
+          product_id: offerObj.productoId,
+          store_id: offerObj.tiendaId || '',
+          offer_price: Number(offerObj.precioOferta) || 0,
+          hasta_cuando: offerObj.hastaCuando || null,
+          destacada: Boolean(offerObj.destacada),
+          data: offerObj
+        }, { onConflict: 'id' });
+        if (error) console.warn('Supabase sync offer error:', error);
+        return !error;
+      } catch (err) {
+        console.warn('Supabase sync offer exception:', err);
+        return false;
       }
-      return pushToSheet('Productos', {
-        ID: prodObj.id,
-        TiendaID: prodObj.tiendaId,
-        Nombre: prodObj.nombre,
-        Precio: prodObj.precio,
-        'Precio oferta': prodObj.precioOferta || '',
-        'Descripción': prodObj.descripcion || '',
-        Fotos: prodObj.fotos || [],
-        'Categoría': prodObj.categoria || 'Otros',
-        Stock: Boolean(prodObj.stockDisponible),
-        Cantidad: prodObj.cantidadStock ?? '',
-        Nuevo: Boolean(prodObj.esNuevo)
-      }, 'upsert');
     }
 
-    function syncOrderToSheet(orderObj, action = 'upsert') {
-      return pushToSheet('Pedidos', {
-        ID: orderObj.id,
-        TiendaID: orderObj.tiendaId,
-        Cliente: orderObj.cliente,
-        Productos: orderObj.items || [],
-        Total: orderObj.total || 0,
-        Fecha: orderObj.fecha || new Date().toISOString(),
-        Estado: orderObj.estado || 'Nuevo',
-        Barrio: orderObj.barrio || 'Centro',
-        'Dirección': orderObj.direccion || '',
-        Nota: orderObj.nota || ''
-      }, action);
+    async function syncOrderToBackend(orderObj, action = 'upsert') {
+      if (!sbClient) return false;
+      try {
+        const orderId = orderObj.id || orderObj;
+        if (action === 'delete') {
+          await sbClient.from('orders').delete().eq('id', orderId);
+          return true;
+        }
+        const { error } = await sbClient.from('orders').upsert({
+          id: orderObj.id,
+          store_id: orderObj.tiendaId,
+          cliente: orderObj.cliente,
+          total: Number(orderObj.total) || 0,
+          status: orderObj.estado || 'Nuevo',
+          data: orderObj
+        }, { onConflict: 'id' });
+        if (error) console.warn('Supabase sync order error:', error);
+        return !error;
+      } catch (err) {
+        console.warn('Supabase sync order exception:', err);
+        return false;
+      }
     }
 
-    function syncReviewToSheet(revObj, action = 'upsert') {
-      return pushToSheet('Reseñas', {
-        ID: revObj.id,
-        TiendaID: revObj.tiendaId,
-        Cliente: revObj.cliente,
-        Estrellas: revObj.estrellas || 5,
-        Comentario: revObj.comentario || '',
-        Foto: revObj.fotoProducto || '',
-        Fecha: revObj.fecha || new Date().toISOString()
-      }, action);
+    async function syncReviewToBackend(revObj, action = 'upsert') {
+      if (!sbClient) return false;
+      try {
+        const revId = revObj.id || revObj;
+        if (action === 'delete') {
+          await sbClient.from('reviews').delete().eq('id', revId);
+          return true;
+        }
+        const { error } = await sbClient.from('reviews').upsert({
+          id: revObj.id,
+          store_id: revObj.tiendaId,
+          cliente: revObj.cliente,
+          rating: Number(revObj.estrellas) || 5,
+          comentario: revObj.comentario || '',
+          data: revObj
+        }, { onConflict: 'id' });
+        if (error) console.warn('Supabase sync review error:', error);
+        return !error;
+      } catch (err) {
+        console.warn('Supabase sync review exception:', err);
+        return false;
+      }
     }
 
     function loadState() {
@@ -1265,7 +1515,7 @@
 
       db.pedidos.unshift(quickOrder);
       saveState(db);
-      syncOrderToSheet(quickOrder);
+      syncOrderToBackend(quickOrder);
       openWhatsAppUrl(store.whatsapp, msg);
     }
 
@@ -1281,12 +1531,14 @@
       render();
     }
 
-    function renderSafeImage(src, alt, className = '', fallbackDataUri = SAMPLE_FALLBACK_PHOTO) {
+    function renderSafeImage(src, alt, className = '', fallbackDataUri = SAMPLE_FALLBACK_PHOTO, imgId = '') {
       const fixed = fixDriveImageUrl(src);
       const cleanSrc = (fixed && String(fixed).trim()) ? String(fixed).trim() : fallbackDataUri;
       const safeFb = fallbackDataUri || SAMPLE_FALLBACK_PHOTO;
+      const idAttr = imgId ? `id="${escapeHtml(imgId)}"` : '';
       return `
         <img
+          ${idAttr}
           src="${escapeHtml(cleanSrc)}"
           alt="${escapeHtml(alt || 'Mercado Tres Arroyos')}"
           loading="lazy"
@@ -1517,7 +1769,7 @@
               <button
                 type="button"
                 onclick="fetchSheetDataOnLoad(true)"
-                title="Sincronizar con Google Sheets"
+                title="Sincronizar con Supabase"
                 class="nav-item-nowrap min-h-[42px] px-2.5 py-2 rounded-xl border border-slate-200 hover:border-[#1A2A44] text-[#111111] font-bold text-xs flex items-center gap-1 transition-colors"
               >
                 <span>🔄</span>
@@ -3418,7 +3670,8 @@
           store.reviewCount = (store.reviewCount || 0) + 1;
           if (estrellas === 5) store.fiveStarCount = (store.fiveStarCount || 0) + 1;
           saveState(db);
-          syncReviewToSheet(newRev);
+          syncReviewToBackend(newRev);
+          syncStoreToBackend(store);
           closeModal();
           showToast('¡Gracias por tu reseña!', 'success');
           render();
@@ -3508,7 +3761,7 @@
 
           let st = db.tiendas.find(t => String(t.email || '').trim().toLowerCase() === email && String(t.password || '').trim() === pass);
           if (!st) {
-            await fetchSheetDataOnLoad(false);
+            await loadFromSupabase(false);
             st = db.tiendas.find(t => String(t.email || '').trim().toLowerCase() === email && String(t.password || '').trim() === pass);
           }
 
@@ -3564,7 +3817,7 @@
       if (!st) return;
       st.abiertoAhora = !st.abiertoAhora;
       saveState(db);
-      syncStoreToSheet(st);
+      syncStoreToBackend(st);
       showToast(st.abiertoAhora ? 'Tienda marcada como ABIERTO.' : 'Tienda marcada como CERRADO.', 'info');
       render();
     };
@@ -3578,7 +3831,7 @@
         const dataUrl = await readImageFileAsDataUrl(file);
         st[field] = dataUrl;
         saveState(db);
-        syncStoreToSheet(st);
+        syncStoreToBackend(st);
         showToast('Imagen actualizada desde tu galería.', 'success');
         render();
       } catch (err) {
@@ -3592,7 +3845,7 @@
       if (!st) return;
       st[field] = makeSvgFallbackDataUri(st.nombre, '#1A2A44');
       saveState(db);
-      syncStoreToSheet(st);
+      syncStoreToBackend(st);
       render();
     };
 
@@ -3693,8 +3946,8 @@
         if (existingIdx !== -1) db.ofertas.splice(existingIdx, 1);
         prod.precioOferta = null;
         saveState(db);
-        syncProductToSheet(prod);
-        if (removed) syncOfferToSheet(removed, 'delete');
+        syncProductToBackend(prod);
+        if (removed) syncOfferToBackend(removed, 'delete');
         showToast('Oferta quitada.', 'info');
       } else {
         const offerPrice = Math.max(100, Math.round(prod.precio * 0.8));
@@ -3709,8 +3962,8 @@
         };
         db.ofertas.unshift(newOffer);
         saveState(db);
-        syncProductToSheet(prod);
-        syncOfferToSheet(newOffer);
+        syncProductToBackend(prod);
+        syncOfferToBackend(newOffer);
         showToast(`¡Oferta activada a ${formatARS(offerPrice)} (-20%)!`, 'success');
       }
       render();
@@ -3727,7 +3980,7 @@
       };
       db.productos.unshift(copy);
       saveState(db);
-      syncProductToSheet(copy);
+      syncProductToBackend(copy);
       showToast('Producto duplicado.', 'success');
       render();
     };
@@ -3742,7 +3995,7 @@
           db.productos = db.productos.filter(p => p.id !== prodId);
           db.ofertas = db.ofertas.filter(o => o.productoId !== prodId);
           saveState(db);
-          syncProductToSheet(prod, 'delete');
+          syncProductToBackend(prod, 'delete');
           showToast('Producto eliminado.', 'info');
           render();
         }
@@ -3755,7 +4008,7 @@
       ord.estado = newStatus;
       ord.esNuevoNoVisto = false;
       saveState(db);
-      syncOrderToSheet(ord);
+      syncOrderToBackend(ord);
       showToast(`Pedido #${ord.id} actualizado a ${newStatus}.`, 'success');
       render();
     };
@@ -3823,7 +4076,7 @@
             };
 
             db.pedidos.unshift(newOrder);
-            syncOrderToSheet(newOrder);
+            syncOrderToBackend(newOrder);
 
             db.misPedidosCliente.unshift({
               id: orderId,
@@ -3939,8 +4192,8 @@
           db.productos.unshift(firstProd);
           saveState(db);
 
-          syncStoreToSheet(newStore);
-          syncProductToSheet(firstProd);
+          syncStoreToBackend(newStore);
+          syncProductToBackend(firstProd);
 
           ui.session = { role: 'VENDOR', storeId: newStoreId };
           ui.regStep = 1;
@@ -4018,7 +4271,7 @@
 
           Object.assign(st, updatedFields);
           saveState(db);
-          syncStoreToSheet(st);
+          syncStoreToBackend(st);
           showToast('¡Cambios guardados y sincronizados!', 'success');
           render();
         });
@@ -4076,12 +4329,12 @@
                   destacada: false
                 };
                 db.ofertas.unshift(newOffer);
-                syncOfferToSheet(newOffer);
+                syncOfferToBackend(newOffer);
               } else if (removedOffer) {
-                syncOfferToSheet(removedOffer, 'delete');
+                syncOfferToBackend(removedOffer, 'delete');
               }
 
-              syncProductToSheet(existing);
+              syncProductToBackend(existing);
             }
           } else {
             const newProd = {
@@ -4108,9 +4361,9 @@
                 destacada: false
               };
               db.ofertas.unshift(newOffer);
-              syncOfferToSheet(newOffer);
+              syncOfferToBackend(newOffer);
             }
-            syncProductToSheet(newProd);
+            syncProductToBackend(newProd);
           }
 
           saveState(db);
@@ -4130,68 +4383,77 @@
             <div>
               <div class="font-extrabold text-lg tracking-tight">MERCADO TRES ARROYOS</div>
               <p class="mt-2 text-white/75 text-xs leading-relaxed">
-                Comprá local. Todo Tres Arroyos en un solo lugar.
+                Comprá local. Todo Tres Arroyos en un solo lugar. Conectamos vecinos con comercios y emprendedores de toda la ciudad.
               </p>
+              <div class="mt-3 text-xs text-white/70">📍 Tres Arroyos, Provincia de Buenos Aires</div>
             </div>
 
             <div>
-              <div class="font-extrabold text-xs uppercase tracking-wider text-white/60 mb-3">Compradores</div>
+              <div class="font-bold text-xs uppercase tracking-wider text-white/60 mb-3">Explorar</div>
               <ul class="space-y-2 text-xs font-semibold">
-                <li><button type="button" onclick="navigate('INICIO')" class="hover:underline">Inicio</button></li>
-                <li><button type="button" onclick="navigate('TIENDAS')" class="hover:underline">Tiendas</button></li>
-                <li><button type="button" onclick="navigate('OFERTAS')" class="hover:underline">Ofertas del día</button></li>
-                <li><button type="button" onclick="ui.cartOpen = true; render();" class="hover:underline">Tu pedido</button></li>
+                <li><button type="button" onclick="navigate('INICIO')" class="hover:text-[#25D366]">Inicio</button></li>
+                <li><button type="button" onclick="navigate('TIENDAS')" class="hover:text-[#25D366]">Tiendas</button></li>
+                <li><button type="button" onclick="navigate('OFERTAS')" class="hover:text-[#25D366]">Ofertas del día</button></li>
               </ul>
             </div>
 
             <div>
-              <div class="font-extrabold text-xs uppercase tracking-wider text-white/60 mb-3">Emprendedores</div>
+              <div class="font-bold text-xs uppercase tracking-wider text-white/60 mb-3">Emprendedores</div>
               <ul class="space-y-2 text-xs font-semibold">
-                <li><button type="button" onclick="navigate('QUIERO_VENDER')" class="hover:underline">Abrir mi tienda</button></li>
-                <li><button type="button" onclick="openLoginModal()" class="hover:underline">Ingresar a mi tienda</button></li>
+                <li><button type="button" onclick="navigate('QUIERO_VENDER')" class="hover:text-[#25D366]">Quiero vender</button></li>
+                <li><button type="button" onclick="openLoginModal()" class="hover:text-[#25D366]">Ingresar al panel</button></li>
+                <li><button type="button" onclick="openModal('<div class=&quot;p-6&quot;><h3 class=&quot;font-extrabold text-lg text-[#1A2A44] mb-2&quot;>Plan y condiciones</h3><p class=&quot;text-sm text-[#666666] leading-relaxed&quot;>Publicá tu tienda local con tus productos y recibí pedidos directos por WhatsApp sin comisiones por venta. Consultá por el plan mensual vigente (' + formatARS(monthlyFee) + '/mes) desde el botón de contacto.</p><button type=&quot;button&quot; onclick=&quot;closeModal()&quot; class=&quot;mt-5 min-h-[44px] px-5 py-2 rounded-xl bg-[#1A2A44] text-white text-xs font-bold&quot;>Cerrar</button></div>')" class="hover:text-[#25D366]">Términos y condiciones</button></li>
               </ul>
             </div>
 
             <div>
-              <div class="font-extrabold text-xs uppercase tracking-wider text-white/60 mb-3">Ayuda y contacto</div>
-              <button type="button" onclick="openWhatsAppUrl('${SUPPORT_WHATSAPP}', '${escapeHtml(supportWaMsg)}')" class="min-h-[44px] px-4 py-2 rounded-xl bg-[#25D366] hover:bg-[#1EB956] text-white font-bold text-xs inline-flex items-center gap-1.5">
-                <span>💬 WhatsApp soporte</span>
+              <div class="font-bold text-xs uppercase tracking-wider text-white/60 mb-3">Soporte</div>
+              <p class="text-xs text-white/75 mb-3">¿Dudas para publicar tu tienda o hacer un pedido?</p>
+              <button type="button" onclick="openWhatsAppUrl('${SUPPORT_WHATSAPP}', \`${escapeHtml(supportWaMsg)}\`)" class="min-h-[46px] px-4 py-2.5 rounded-[12px] bg-[#25D366] hover:bg-[#1EB956] text-white font-bold text-xs inline-flex items-center gap-2">
+                <span>💬 Hablar por WhatsApp</span>
               </button>
-              <div class="mt-3 text-xs text-white/60">Tres Arroyos, Buenos Aires, Argentina.</div>
             </div>
           </div>
-          <div class="border-t border-white/10 py-4 px-4 sm:px-6 text-center text-xs text-white/50 flex items-center justify-center gap-2">
-            <span>© ${new Date().getFullYear()} Mercado Tres Arroyos</span>
-            <a href="admin.html" title="Administración" aria-label="Administración" class="text-[11px] text-white/25 hover:text-white/50 transition-colors leading-none">⚙️</a>
+
+          <div class="border-t border-white/10 py-4 px-4 text-center text-xs text-white/60">
+            Mercado Tres Arroyos · Comprá local en Tres Arroyos
           </div>
         </footer>
       `;
     }
 
     function render() {
-      const app = document.getElementById('app');
-      if (!app) return;
+      const appEl = document.getElementById('app');
+      if (!appEl) return;
 
-      let contentHtml = '';
-      if (ui.route === 'INICIO') {
-        contentHtml = renderHome();
-      } else if (ui.route === 'TIENDAS') {
-        contentHtml = renderStoresDirectory();
-      } else if (ui.route === 'OFERTAS') {
-        contentHtml = renderOffersPage();
-      } else if (ui.route === 'QUIERO_VENDER') {
-        contentHtml = renderRegisterStoreWizard();
-      } else if (ui.route === 'TIENDA_PERFIL') {
-        contentHtml = renderStoreProfile();
-      } else if (ui.route === 'PANEL_TIENDA') {
-        contentHtml = renderVendorPanel();
-      } else {
-        contentHtml = renderHome();
+      ensureDemoTemplateExists();
+
+      let pageContent = '';
+      switch (ui.route) {
+        case 'TIENDAS':
+          pageContent = renderStoresDirectory();
+          break;
+        case 'OFERTAS':
+          pageContent = renderOffersPage();
+          break;
+        case 'QUIERO_VENDER':
+          pageContent = renderRegisterStoreWizard();
+          break;
+        case 'TIENDA_PERFIL':
+          pageContent = renderStoreProfile();
+          break;
+        case 'PANEL_TIENDA':
+          pageContent = renderVendorPanel();
+          break;
+        case 'INICIO':
+        default:
+          pageContent = renderHome();
+          break;
       }
 
-      app.innerHTML = `
+      appEl.innerHTML = `
         ${renderHeader()}
-        ${contentHtml}
+        ${pageContent}
         ${renderFloatingCartButton()}
         ${renderCartDrawer()}
         ${renderFooter()}
@@ -4200,15 +4462,10 @@
       bindPostRenderEvents();
     }
 
-    window.addEventListener('hashchange', () => {
-      applyStoreRouteFromUrl();
-      render();
-    });
-
     document.addEventListener('DOMContentLoaded', () => {
       applyStoreRouteFromUrl();
       render();
-      fetchSheetDataOnLoad(false);
+      loadFromSupabase(false);
     });
   </script>
 </body>
